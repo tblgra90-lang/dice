@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Стрим-кубик с управлением</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: transparent;
+      font-family: 'Arial', sans-serif;
+    }
+    #viewer {
+      width: 100vw;
+      height: 100vh;
+      position: relative;
+    }
+    #admin-panel {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      background: rgba(0,0,0,0.7);
+      padding: 15px 25px;
+      border-radius: 20px;
+      gap: 15px;
+      flex-wrap: wrap;
+      justify-content: center;
+      z-index: 10;
+      backdrop-filter: blur(5px);
+    }
+    .admin-visible #admin-panel {
+      display: flex;
+    }
+    .color-btn, .roll-btn {
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      border: 2px solid white;
+      cursor: pointer;
+      font-size: 20px;
+      font-weight: bold;
+      color: white;
+      text-shadow: 1px 1px 2px black;
+      transition: transform 0.1s;
+    }
+    .color-btn:hover, .roll-btn:hover {
+      transform: scale(1.1);
+    }
+    .roll-btn {
+      background: #333;
+      width: auto;
+      border-radius: 30px;
+      padding: 0 25px;
+    }
+    #result-overlay {
+      position: absolute;
+      top: 30px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: gold;
+      font-size: 48px;
+      font-weight: bold;
+      text-shadow: 4px 4px 6px black;
+      background: rgba(0,0,0,0.5);
+      padding: 5px 25px;
+      border-radius: 15px;
+      display: none;
+    }
+  </style>
+</head>
+<body class="">
+  <div id="viewer">
+    <div id="result-overlay"></div>
+    <div id="admin-panel">
+      <button class="color-btn" style="background:#e74c3c" data-color="#e74c3c">🔴</button>
+      <button class="color-btn" style="background:#3498db" data-color="#3498db">🔵</button>
+      <button class="color-btn" style="background:#2ecc71" data-color="#2ecc71">🟢</button>
+      <button class="color-btn" style="background:#f1c40f" data-color="#f1c40f">🟡</button>
+      <button class="color-btn" style="background:#9b59b6" data-color="#9b59b6">🟣</button>
+      <button class="roll-btn" id="manual-roll">🎲 Бросок</button>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.152.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tmi.js@1.8.5"></script>
+
+  <script>
+    const TWITCH_CHANNEL = 'tblgra';
+    const ADMIN_MODE = new URLSearchParams(window.location.search).has('admin');
+
+    // ================= Three.js КУБИК =================
+    const scene = new THREE.Scene();
+    scene.background = null;
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(3, 2, 5);
+    camera.lookAt(0, 0, 0);
+
+    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0x000000, 0);
+    document.getElementById('viewer').prepend(renderer.domElement);
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    directionalLight.position.set(5, 10, 5);
+    scene.add(directionalLight);
+
+    const diceSize = 1;
+    const geometry = new THREE.BoxGeometry(diceSize, diceSize, diceSize);
+
+    function createFaceTexture(dots) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, 128, 128);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(64, 64, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#000000';
+      ctx.font = 'bold 40px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const positions = {
+        1: [[64,64]],
+        2: [[32,64],[96,64]],
+        3: [[32,32],[64,64],[96,96]],
+        4: [[32,32],[96,32],[32,96],[96,96]],
+        5: [[32,32],[96,32],[64,64],[32,96],[96,96]],
+        6: [[32,32],[96,32],[32,64],[96,64],[32,96],[96,96]]
+      }[dots] || [];
+      positions.forEach(([x, y]) => {
+        ctx.beginPath();
+        ctx.arc(x, y, 14, 0, 2*Math.PI);
+        ctx.fill();
+      });
+      return new THREE.CanvasTexture(canvas);
+    }
+
+    const materials = [
+      new THREE.MeshStandardMaterial({ map: createFaceTexture(1) }),
+      new THREE.MeshStandardMaterial({ map: createFaceTexture(6) }),
+      new THREE.MeshStandardMaterial({ map: createFaceTexture(5) }),
+      new THREE.MeshStandardMaterial({ map: createFaceTexture(2) }),
+      new THREE.MeshStandardMaterial({ map: createFaceTexture(3) }),
+      new THREE.MeshStandardMaterial({ map: createFaceTexture(4) })
+    ];
+
+    const dice = new THREE.Mesh(geometry, materials);
+    scene.add(dice);
+
+    function updateDiceColor(colorHex) {
+      const color = new THREE.Color(colorHex);
+      dice.material.forEach(mat => {
+        if (mat.map) {
+          mat.emissive.set(color);
+          mat.emissiveIntensity = 0.5;
+        } else {
+          mat.color.set(color);
+        }
+      });
+    }
+
+    // Восстанавливаем цвет из localStorage, если есть
+    const savedColor = localStorage.getItem('diceColor');
+    if (savedColor) {
+      updateDiceColor(savedColor);
+    } else {
+      updateDiceColor('#e74c3c'); // красный по умолчанию
+    }
+
+    let isRolling = false;
+    const rollDuration = 2000;
+    const resultOverlay = document.getElementById('result-overlay');
+
+    function rollDice(sides = 6) {
+      if (isRolling) return;
+      isRolling = true;
+      resultOverlay.style.display = 'none';
+
+      const finalValue = Math.floor(Math.random() * sides) + 1;
+      const targetRotations = {
+        1: { x: 0, y: Math.PI/2, z: 0 },
+        2: { x: 0, y: 0, z: Math.PI/2 },
+        3: { x: 0, y: 0, z: 0 },
+        4: { x: 0, y: Math.PI, z: 0 },
+        5: { x: -Math.PI/2, y: 0, z: 0 },
+        6: { x: 0, y: -Math.PI/2, z: 0 }
+      };
+      const target = targetRotations[finalValue];
+      const startTime = Date.now();
+      const startRotation = {
+        x: dice.rotation.x,
+        y: dice.rotation.y,
+        z: dice.rotation.z
+      };
+
+      function animateRoll() {
+        const elapsed = Date.now() - startTime;
+        const progress = Math.min(elapsed / rollDuration, 1);
+        const ease = 1 - Math.pow(1 - progress, 3);
+        dice.rotation.x = startRotation.x + (target.x - startRotation.x) * ease + (1 - ease) * (Math.PI * 4 * (1 - progress));
+        dice.rotation.y = startRotation.y + (target.y - startRotation.y) * ease + (1 - ease) * (Math.PI * 6 * (1 - progress));
+        if (progress < 1) {
+          requestAnimationFrame(animateRoll);
+        } else {
+          dice.rotation.set(target.x, target.y, target.z);
+          isRolling = false;
+          resultOverlay.textContent = `🎲 Выпало: ${finalValue}`;
+          resultOverlay.style.display = 'block';
+          setTimeout(() => { resultOverlay.style.display = 'none'; }, 10000);
+        }
+      }
+      animateRoll();
+    }
+
+    function triggerRoll() {
+      rollDice(6);
+    }
+
+    document.getElementById('manual-roll')?.addEventListener('click', triggerRoll);
+    if (!ADMIN_MODE) {
+      renderer.domElement.addEventListener('click', triggerRoll);
+    }
+
+    // ================= TWITCH =================
+    const client = new tmi.Client({ channels: [TWITCH_CHANNEL] });
+    client.connect().catch(console.error);
+    client.on('message', (channel, tags, message, self) => {
+      if (self) return;
+      const match = message.match(/^!roll\s+(\d+)?d6$/i);
+      if (match) {
+        const count = match[1] ? parseInt(match[1]) : 1;
+        if (count > 0 && count <= 10) {
+          let i = 0;
+          const interval = setInterval(() => {
+            rollDice(6);
+            i++;
+            if (i >= count) clearInterval(interval);
+          }, rollDuration * 1.2);
+        }
+      }
+    });
+
+    // ================= СВЯЗЬ ЧЕРЕЗ LOCALSTORAGE (работает на file://) =================
+    if (ADMIN_MODE) {
+      document.body.classList.add('admin-visible');
+      document.querySelectorAll('.color-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const color = btn.dataset.color;
+          updateDiceColor(color);
+          localStorage.setItem('diceColor', color);
+        });
+      });
+    }
+
+    // Слушаем изменения из соседних вкладок
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'diceColor' && e.newValue) {
+        updateDiceColor(e.newValue);
+      }
+    });
+
+    // Анимация вращения в простое
+    function animate() {
+      requestAnimationFrame(animate);
+      if (!isRolling) {
+        dice.rotation.x += 0.005;
+        dice.rotation.y += 0.01;
+      }
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    console.log(`Режим: ${ADMIN_MODE ? 'Админ' : 'Viewer'}. Канал: ${TWITCH_CHANNEL}`);
+  </script>
+</body>
+</html>
